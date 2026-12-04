@@ -1,0 +1,6 @@
+[Aa]udit[Ll]ogs/
+logs/
+*.log
+offboarding-*.json
+macos-triage-*.txt
+/testResults.xml
