@@ -1,0 +1,45 @@
+{
+  "tenantId": "00000000-0000-4000-8000-000000000001",
+  "userPrincipalName": "employee@example.test",
+  "protectedUPNs": ["emergency@example.test"],
+  "groups": [
+    {"id": "office", "kind": "StaticCloud", "skuIds": []},
+    {"id": "m365-plan", "kind": "StaticCloud", "skuIds": ["m365", "archive-addon"]}
+  ],
+  "assignments": [
+    {"sku": "m365", "sourceGroup": null},
+    {"sku": "m365", "sourceGroup": "m365-plan"},
+    {"sku": "archive-addon", "sourceGroup": "m365-plan"}
+  ],
+  "baseline": {
+    "privilege": "Standard",
+    "synced": false,
+    "mailboxType": "UserMailbox",
+    "observedType": "SharedMailbox",
+    "hold": false,
+    "archive": false,
+    "bytes": 10737418240
+  },
+  "scenarios": {
+    "HappyPath": {},
+    "InheritedOnly": {
+      "assignments": [
+        {"sku": "m365", "sourceGroup": "m365-plan"},
+        {"sku": "archive-addon", "sourceGroup": "m365-plan"}
+      ]
+    },
+    "Protected": {"privilege": "Privileged"},
+    "UnknownProtection": {"privilege": "Unknown"},
+    "Synced": {"synced": true},
+    "ConversionFailure": {"conversionFails": true},
+    "VerificationFailure": {"observedType": "UserMailbox"},
+    "UnknownMailbox": {"mailboxType": "Unknown"},
+    "ArchiveMailbox": {"archive": true},
+    "DynamicGroup": {"dynamicGroup": true},
+    "RetentionHold": {"hold": true},
+    "LargeMailbox": {"bytes": 53687091200},
+    "UnknownGroup": {"unknownGroup": true},
+    "UnknownAssignment": {"unknownAssignment": true},
+    "RevocationFailure": {"revokeFails": true}
+  }
+}

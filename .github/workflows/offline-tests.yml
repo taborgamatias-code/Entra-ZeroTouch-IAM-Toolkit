@@ -1,0 +1,42 @@
+name: Offline fixture tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run shell fixtures
+        shell: bash
+        run: |
+          bash -n macos-vip-endpoint-triage.sh
+          bash -n tests/macos-fixtures.sh
+          bash tests/macos-fixtures.sh
+      - name: Check Bash scripts
+        if: runner.os == 'Linux'
+        run: shellcheck macos-vip-endpoint-triage.sh tests/macos-fixtures.sh
+      - name: Analyze PowerShell
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -ErrorAction Stop
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -ErrorAction Stop
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -ErrorAction Stop)
+          if ($issues.Count) {
+              $issues | Format-Table -AutoSize
+              throw "PowerShell analysis reported $($issues.Count) diagnostics."
+          }
+      - name: Run PowerShell fixtures
+        shell: pwsh
+        run: |
+          Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
+          Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
+          Invoke-Pester ./tests/Offboarding.Tests.ps1 -CI -Output Detailed

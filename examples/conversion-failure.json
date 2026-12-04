@@ -1,0 +1,51 @@
+{
+  "SchemaVersion": 2,
+  "Mode": "OfflineSimulation",
+  "TimestampUtc": "2026-12-04T16:40:30.8704530Z",
+  "TicketID": "DEMO-001",
+  "Target": "employee@example.test",
+  "Scenario": "ConversionFailure",
+  "Status": "Partial",
+  "Steps": [
+    {
+      "Name": "Preflight",
+      "Status": "Passed",
+      "Detail": "Synthetic account and tenant checks passed."
+    },
+    {
+      "Name": "BlockSignIn",
+      "Status": "Simulated",
+      "Detail": "Fixture account sign-in disabled."
+    },
+    {
+      "Name": "RevokeSignInSessions",
+      "Status": "Simulated",
+      "Detail": "Fixture revocation request accepted."
+    },
+    {
+      "Name": "ConvertMailbox",
+      "Status": "Failed",
+      "Detail": "Fixture conversion request failed."
+    },
+    {
+      "Name": "VerifyMailbox",
+      "Status": "Skipped",
+      "Detail": "Fixture conversion did not run successfully."
+    },
+    {
+      "Name": "RemoveGroupMemberships/office",
+      "Status": "Blocked",
+      "Detail": "Shared mailbox conversion was not verified."
+    },
+    {
+      "Name": "RemoveGroupMemberships/m365-plan",
+      "Status": "Blocked",
+      "Detail": "Shared mailbox conversion was not verified."
+    },
+    {
+      "Name": "RemoveDirectLicenses",
+      "Status": "Blocked",
+      "Detail": "Shared mailbox conversion was not verified."
+    }
+  ]
+}
