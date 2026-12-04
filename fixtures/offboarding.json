@@ -11,6 +11,15 @@
     {"sku": "m365", "sourceGroup": "m365-plan"},
     {"sku": "archive-addon", "sourceGroup": "m365-plan"}
   ],
+  "baseline": {
+    "privilege": "Standard",
+    "synced": false,
+    "mailboxType": "UserMailbox",
+    "observedType": "SharedMailbox",
+    "hold": false,
+    "archive": false,
+    "bytes": 10737418240
+  },
   "scenarios": {
     "HappyPath": {},
     "Protected": {"privilege": "Privileged"},

@@ -1,6 +1,6 @@
 # Entra ZeroTouch IAM Toolkit v2
 
-A portfolio toolkit for demonstrating an Entra ID and Exchange Online offboarding workflow and collecting read-only macOS endpoint diagnostics. Both entry points default to synthetic data. The offboarding script runs exclusively offline with bundled fixtures and requires PowerShell 7.4 or later. Tenant credentials, Microsoft modules, and tenant permissions are unnecessary.
+A portfolio toolkit for demonstrating an Entra ID and Exchange Online offboarding workflow and collecting read-only macOS endpoint diagnostics. Both entry points default to synthetic data. The offboarding script runs exclusively offline with bundled fixtures and requires PowerShell 7.4 or later. Tenant credentials, Microsoft Graph and Exchange modules, and tenant permissions are unnecessary.
 
 ## Offline demo
 
@@ -14,9 +14,9 @@ From the repository root:
 ./Invoke-ZeroTrustOffboarding.ps1 -Confirm
 ```
 
-The default fixture returns `Simulated`. The verification-failure fixture returns `Partial` and blocks both license-removal paths. The emergency account returns `Blocked` before any simulated operation. `-WhatIf` runs preflight, skips execution, and writes no file. `-Confirm` prompts once before simulation and any requested audit write. The report's `Status` is the scenario outcome. Handled scenarios return a report even when blocked or partial.
+The default fixture returns `Simulated`. The verification-failure fixture returns `Partial` and blocks both license-removal paths. The emergency account returns `Blocked` before any simulated operation. `-WhatIf` runs preflight, skips execution, and writes no file. `-Confirm` prompts once before simulation and any requested audit write. Inspect the report’s `Status` for the scenario outcome. A handled failure can return process exit code zero. Handled scenarios return a report even when blocked or partial.
 
-`-WriteAuditLog` opts into writing a uniquely named JSON report to the ignored `AuditLogs/` directory. Keep real ticket identifiers and endpoint reports out of the repository. Local endpoint reports may contain internal resolver addresses and process paths. Review and redact them before sharing.
+`-WriteAuditLog` opts into writing a uniquely named JSON report to the ignored `AuditLogs/` directory. Ignore rules cover expected report paths and common local credential filenames. They cannot cover arbitrary filenames, tracked files, or force-added content. Keep real ticket identifiers and endpoint reports out of the repository. Local endpoint reports may contain internal resolver addresses and process paths. Review and redact them before sharing.
 
 ```bash
 bash macos-vip-endpoint-triage.sh             # Synthetic output on macOS or Linux
@@ -30,7 +30,7 @@ Triage reports uptime, root filesystem usage, FileVault, SIP, Gatekeeper, MDM en
 
 1. Preflight checks the expected fixture tenant and exact target. Protected identifiers, privileged or unclassified accounts, synced accounts and mismatches stop the simulation.
 2. The workflow reports sign-in blocking and session revocation separately. A failed revocation remains visible in the overall `Partial` status. Microsoft documents a propagation delay and defines revocation in terms of refresh tokens and browser session cookies. [Microsoft Graph session revocation](https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0)
-3. Mailbox conversion and read-back are separate steps. License-bearing memberships and direct licenses are gated on a successful synthetic read-back of `SharedMailbox` and complete preservation checks. The fixture policy retains licenses at or above 50 GiB, with archive or hold evidence, or when verification or assignment evidence is unresolved. [Microsoft shared mailbox conversion and licensing](https://learn.microsoft.com/en-us/microsoft-365/admin/email/convert-user-mailbox-to-shared-mailbox)
+3. Mailbox conversion and read-back are separate steps. All membership removals and direct licenses are gated on a successful synthetic read-back of `SharedMailbox` and complete preservation checks. Read-back is a fixture value. The fixture policy retains licenses at or above 50 GiB, with archive or hold evidence, or when verification or assignment evidence is unresolved. [Microsoft shared mailbox conversion and licensing](https://learn.microsoft.com/en-us/microsoft-365/admin/email/convert-user-mailbox-to-shared-mailbox)
 4. Direct SKU handling uses assignment provenance. An inherited-only SKU stays out of the direct removal step. Unsupported memberships, such as dynamic groups, require review. [Microsoft Graph license assignment state](https://learn.microsoft.com/en-us/graph/api/resources/licenseassignmentstate?view=graph-rest-1.0)
 
 ## Least-privilege reference
@@ -62,4 +62,4 @@ bash -n tests/macos-fixtures.sh
 bash tests/macos-fixtures.sh
 ```
 
-GitHub Actions is configured to run both suites on macOS and Ubuntu. These tests establish fixture behavior. Live Microsoft 365 and managed endpoint behavior remain unvalidated.
+GitHub Actions is configured to run both suites on macOS and Ubuntu. These tests establish fixture behavior. The scenario models decisions from supplied evidence. It does not persist account state or independently query a mailbox. Live Microsoft 365 and managed endpoint behavior remain unvalidated.

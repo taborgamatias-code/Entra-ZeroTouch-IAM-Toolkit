@@ -21,6 +21,19 @@ jobs:
           bash -n macos-vip-endpoint-triage.sh
           bash -n tests/macos-fixtures.sh
           bash tests/macos-fixtures.sh
+      - name: Check Bash scripts
+        if: runner.os == 'Linux'
+        run: shellcheck macos-vip-endpoint-triage.sh tests/macos-fixtures.sh
+      - name: Analyze PowerShell
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -ErrorAction Stop
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -ErrorAction Stop
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -ErrorAction Stop)
+          if ($issues.Count) {
+              $issues | Format-Table -AutoSize
+              throw "PowerShell analysis reported $($issues.Count) diagnostics."
+          }
       - name: Run PowerShell fixtures
         shell: pwsh
         run: |

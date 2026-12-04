@@ -24,36 +24,40 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-function New-Step($Name, $Status, $Detail) {
+function Get-StepRecord($Name, $Status, $Detail) {
     [pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail }
 }
 
-function Get-PreflightIssue($Fixture, $State) {
-    if ($ExpectedTenantId -ne [guid]$Fixture.tenantId) { return 'Fixture tenant mismatch.' }
+function Get-PreflightIssue($Fixture, $State, $TenantId) {
+    if ($TenantId -ne [guid]$Fixture.tenantId) { return 'Fixture tenant mismatch.' }
+    if ($Fixture.protectedUPNs -isnot [array] -or !$Fixture.protectedUPNs.Count) {
+        return 'Missing fixture protection policy.'
+    }
     if ($UserPrincipalName -in $Fixture.protectedUPNs) { return 'Target is on the protected account list.' }
     if ($UserPrincipalName -ne $Fixture.userPrincipalName) { return 'Target is absent from the fixture.' }
-    if ($State.privilege -ne 'Standard' -or $State.synced -ne $false) {
+    if ($State.privilege -isnot [string] -or $State.privilege -ne 'Standard' -or
+        $State.synced -isnot [bool] -or $State.synced) {
         return 'Protection or source-of-authority checks did not establish a standard cloud-only account.'
     }
 }
 
 function Invoke-MailboxSimulation($State) {
-    if ($State.mailboxType -ne 'UserMailbox') {
-        return New-Step 'ConvertMailbox' 'ReviewRequired' 'Source mailbox type is unknown or unsupported.'
+    if ($State.mailboxType -isnot [string] -or $State.mailboxType -ne 'UserMailbox') {
+        return Get-StepRecord -Name 'ConvertMailbox' -Status 'ReviewRequired' -Detail 'Source mailbox type is unknown or unsupported.'
     }
     if ($State.conversionFails) {
-        return New-Step 'ConvertMailbox' 'Failed' 'Fixture conversion request failed.'
+        return Get-StepRecord -Name 'ConvertMailbox' -Status 'Failed' -Detail 'Fixture conversion request failed.'
     }
-    return New-Step 'ConvertMailbox' 'Simulated' 'Fixture conversion request accepted.'
+    return Get-StepRecord -Name 'ConvertMailbox' -Status 'Simulated' -Detail 'Fixture conversion request accepted.'
 }
 
 function Get-LicenseHoldReason($State, $Fixture, $MailboxVerified) {
     if (!$MailboxVerified) { return 'Shared mailbox conversion was not verified.' }
-    if ($State.hold -ne $false -or $State.archive -ne $false -or
-        $State.bytes -isnot [ValueType] -or $State.bytes -lt 0 -or $State.bytes -ge 50GB) {
+    if ($State.hold -isnot [bool] -or $State.hold -or $State.archive -isnot [bool] -or $State.archive -or
+        ($State.bytes -isnot [long] -and $State.bytes -isnot [int]) -or $State.bytes -lt 0 -or $State.bytes -ge 50GB) {
         return 'Mailbox size, archive or retention requires review.'
     }
-    if ($State.unknownAssignment) { return 'License assignment source is unknown.' }
+    if ($Fixture.groups -isnot [array] -or $Fixture.assignments -isnot [array] -or $State.unknownAssignment) { return 'License assignment source is unknown.' }
     foreach ($assignment in $Fixture.assignments) {
         if (!$assignment.sku -or !$assignment.Contains('sourceGroup')) {
             return 'License assignment source is unknown.'
@@ -69,9 +73,10 @@ function Get-LicenseHoldReason($State, $Fixture, $MailboxVerified) {
 
 $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures/offboarding.json') -Raw |
     ConvertFrom-Json -AsHashtable
-$state = @{
-    privilege = 'Standard'; synced = $false; mailboxType = 'UserMailbox'; observedType = 'SharedMailbox'
-    hold = $false; archive = $false; bytes = 10GB
+$state = $fixture.baseline
+$Scenario = $fixture.scenarios.Keys | Where-Object { $_ -eq $Scenario }
+if (!$Scenario -or $fixture.scenarios[$Scenario] -isnot [System.Collections.IDictionary]) {
+    throw 'Missing or invalid synthetic scenario.'
 }
 foreach ($entry in $fixture.scenarios[$Scenario].GetEnumerator()) {
     $state[$entry.Key] = $entry.Value
@@ -79,13 +84,13 @@ foreach ($entry in $fixture.scenarios[$Scenario].GetEnumerator()) {
 $steps = [System.Collections.Generic.List[object]]::new()
 $operations = @('BlockSignIn', 'RevokeSignInSessions', 'ConvertMailbox', 'VerifyMailbox',
     'RemoveGroupMemberships', 'RemoveDirectLicenses')
-$issue = Get-PreflightIssue $fixture $state
+$issue = Get-PreflightIssue -Fixture $fixture -State $state -TenantId $ExpectedTenantId
 $approved = $false
 if ($issue) {
-    $steps.Add((New-Step 'Preflight' 'Blocked' $issue))
+    $steps.Add((Get-StepRecord -Name 'Preflight' -Status 'Blocked' -Detail $issue))
     $status = 'Blocked'
 } else {
-    $steps.Add((New-Step 'Preflight' 'Passed' 'Synthetic account and tenant checks passed.'))
+    $steps.Add((Get-StepRecord -Name 'Preflight' -Status 'Passed' -Detail 'Synthetic account and tenant checks passed.'))
     $approved = $PSCmdlet.ShouldProcess($UserPrincipalName, 'Run in-memory offboarding simulation')
     if (!$approved) {
         $status = if ($WhatIfPreference) { 'WhatIf' } else { 'Declined' }
@@ -93,50 +98,51 @@ if ($issue) {
 }
 if (!$approved) {
     foreach ($operation in $operations) {
-        $steps.Add((New-Step $operation 'Skipped' $status))
+        $steps.Add((Get-StepRecord -Name $operation -Status 'Skipped' -Detail $status))
     }
 } else {
-    $steps.Add((New-Step 'BlockSignIn' 'Simulated' 'Fixture account sign-in disabled.'))
+    $steps.Add((Get-StepRecord -Name 'BlockSignIn' -Status 'Simulated' -Detail 'Fixture account sign-in disabled.'))
     if ($state.revokeFails) {
-        $steps.Add((New-Step 'RevokeSignInSessions' 'Failed' 'Fixture revocation request failed.'))
+        $steps.Add((Get-StepRecord -Name 'RevokeSignInSessions' -Status 'Failed' -Detail 'Fixture revocation request failed.'))
     } else {
-        $steps.Add((New-Step 'RevokeSignInSessions' 'Simulated' 'Fixture revocation request accepted.'))
+        $steps.Add((Get-StepRecord -Name 'RevokeSignInSessions' -Status 'Simulated' -Detail 'Fixture revocation request accepted.'))
     }
     $conversion = Invoke-MailboxSimulation $state
     $steps.Add($conversion)
-    $verified = $conversion.Status -eq 'Simulated' -and $state.observedType -eq 'SharedMailbox'
+    $verified = $conversion.Status -eq 'Simulated' -and $state.observedType -is [string] -and
+        $state.observedType -eq 'SharedMailbox'
     if ($verified) {
-        $steps.Add((New-Step 'VerifyMailbox' 'Verified' 'Synthetic read-back returned SharedMailbox.'))
+        $steps.Add((Get-StepRecord -Name 'VerifyMailbox' -Status 'Verified' -Detail 'Synthetic read-back returned SharedMailbox.'))
     } elseif ($conversion.Status -ne 'Simulated') {
-        $steps.Add((New-Step 'VerifyMailbox' 'Skipped' 'Fixture conversion did not run successfully.'))
+        $steps.Add((Get-StepRecord -Name 'VerifyMailbox' -Status 'Skipped' -Detail 'Fixture conversion did not run successfully.'))
     } else {
-        $steps.Add((New-Step 'VerifyMailbox' 'Failed' "Fixture read-back returned $($state.observedType)."))
+        $steps.Add((Get-StepRecord -Name 'VerifyMailbox' -Status 'Failed' -Detail "Fixture read-back returned $($state.observedType)."))
     }
-    $holdReason = Get-LicenseHoldReason $state $fixture $verified
+    $holdReason = Get-LicenseHoldReason -State $state -Fixture $fixture -MailboxVerified $verified
     foreach ($group in $fixture.groups) {
         $name = "RemoveGroupMemberships/$($group.id)"
         $kind = if ($state.dynamicGroup -and $group.id -eq 'm365-plan') { 'Dynamic' } else { $group.kind }
         if ($kind -ne 'StaticCloud' -or $group.skuIds -isnot [array] -or
             ($state.unknownGroup -and $group.id -eq 'office')) {
-            $steps.Add((New-Step $name 'ReviewRequired' 'Membership type or licensing metadata is unsupported or unknown.'))
-        } elseif ($group.skuIds.Count -gt 0 -and $holdReason) {
-            $steps.Add((New-Step $name 'Blocked' $holdReason))
+            $steps.Add((Get-StepRecord -Name $name -Status 'ReviewRequired' -Detail 'Membership type or licensing metadata is unsupported or unknown.'))
+        } elseif ($holdReason) {
+            $steps.Add((Get-StepRecord -Name $name -Status 'Blocked' -Detail $holdReason))
         } else {
-            $steps.Add((New-Step $name 'Simulated' 'Fixture membership removal.'))
+            $steps.Add((Get-StepRecord -Name $name -Status 'Simulated' -Detail 'Fixture membership removal.'))
         }
     }
     if ($holdReason) {
-        $steps.Add((New-Step 'RemoveDirectLicenses' 'Blocked' $holdReason))
+        $steps.Add((Get-StepRecord -Name 'RemoveDirectLicenses' -Status 'Blocked' -Detail $holdReason))
     } else {
         $direct = @($fixture.assignments | Where-Object { $null -eq $_.sourceGroup } |
             ForEach-Object { $_.sku } | Sort-Object -Unique)
         $detail = if ($direct.Count) { "Fixture direct SKU removal: $($direct -join ', ')." }
             else { 'Fixture contains no direct SKUs.' }
         $licenseStatus = if ($direct.Count) { 'Simulated' } else { 'Skipped' }
-        $steps.Add((New-Step 'RemoveDirectLicenses' $licenseStatus $detail))
+        $steps.Add((Get-StepRecord -Name 'RemoveDirectLicenses' -Status $licenseStatus -Detail $detail))
     }
     $status = if ($steps.Status -contains 'Failed' -or $steps.Status -contains 'Blocked' -or
-        $steps.Status -contains 'ReviewRequired') { 'Partial' } else { 'Simulated' }
+        $steps.Status -contains 'ReviewRequired' -or $steps.Status -contains 'Skipped') { 'Partial' } else { 'Simulated' }
 }
 
 $record = [pscustomobject]@{

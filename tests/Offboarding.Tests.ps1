@@ -98,4 +98,50 @@ Describe 'Offline offboarding' {
         ($result.Steps | Where-Object Name -eq 'RevokeSignInSessions').Status | Should -Be 'Failed'
         ($result.Steps | Where-Object Name -eq 'VerifyMailbox').Status | Should -Be 'Verified'
     }
+
+    It 'blocks a protected address independent of case and confirmation flags' {
+        $result = & $copy -UserPrincipalName EMERGENCY@example.test -Confirm:$false -WriteAuditLog
+        $result.Status | Should -Be 'Blocked'
+        $result.Steps.Status | Should -Not -Contain 'Simulated'
+    }
+
+    It 'holds every membership after a failed conversion' {
+        $result = & $entry -Scenario conversionfailure
+        ($result.Steps | Where-Object Name -eq 'ConvertMailbox').Status | Should -Be 'Failed'
+        ($result.Steps | Where-Object Name -like 'RemoveGroupMemberships/*').Status |
+            Should -Not -Contain 'Simulated'
+    }
+
+    Context 'Incomplete synthetic evidence' {
+        BeforeEach {
+            $file = Join-Path $fixtureDir 'offboarding.json'
+            $data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+            $data.baseline | Should -Not -BeNullOrEmpty
+        }
+        AfterEach {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../fixtures/offboarding.json') -Destination $file -Force
+        }
+
+        It 'blocks a target with missing privilege evidence' {
+            $data.baseline.Remove('privilege')
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            (& $copy).Status | Should -Be 'Blocked'
+        }
+
+        It 'holds licenses without a read-back' {
+            $data.baseline.Remove('observedType')
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            $result = & $copy
+            $result.Status | Should -Be 'Partial'
+            ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'Blocked'
+        }
+
+        It 'records an inherited-only license without claiming direct removal' {
+            $data.assignments = @($data.assignments | Where-Object { $null -ne $_.sourceGroup })
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            $result = & $copy
+            $result.Status | Should -Be 'Partial'
+            ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'Skipped'
+        }
+    }
 }

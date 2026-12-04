@@ -4,3 +4,16 @@ logs/
 offboarding-*.json
 macos-triage-*.txt
 /testResults.xml
+
+# Legacy reports and common local credential files
+[Oo]ffboard_*.json
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.publishsettings
+credentials.json
+secrets.json
+*.local.json
