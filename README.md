@@ -2,9 +2,58 @@
 
 A portfolio toolkit for demonstrating an Entra ID and Exchange Online offboarding workflow and collecting read-only macOS endpoint diagnostics. Both entry points default to synthetic data. The offboarding script runs exclusively offline with bundled fixtures and requires PowerShell 7.4 or later. Tenant credentials, Microsoft Graph and Exchange modules, and tenant permissions are unnecessary.
 
-## Offline demo
+## Quick demonstration
 
-From the repository root:
+A failed mailbox conversion can put retained mail at risk if cleanup proceeds. Run the demo from the repository root to see how the workflow handles that decision alongside a protected account and an inherited-only license.
+
+```bash
+pwsh -NoProfile -File ./examples/Show-OfflineDemo.ps1
+bash macos-vip-endpoint-triage.sh --fixture
+```
+
+```text
+Scenario          Outcome   Mailbox  Groups    Direct
+--------          -------   -------  ------    ------
+HappyPath         Simulated Verified Simulated Simulated
+InheritedOnly     Simulated Verified Simulated NoOp
+ConversionFailure Partial   Skipped  Blocked   Blocked
+Protected         Blocked   Skipped  Skipped   Skipped
+```
+
+The mailbox column shows the verification step. A failed conversion skips verification and blocks cleanup. The inherited-only scenario has no direct SKU to remove. The demo prints step details and writes no files. [Full synthetic conversion-failure report](examples/conversion-failure.json)
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[CLI arguments and synthetic JSON] --> B{Valid input?}
+    B -->|No| X[Stop with error]
+    B -->|Yes| C{Tenant and account preflight}
+    C -->|Blocked| D[Blocked report]
+    C -->|Passed| E{ShouldProcess}
+    E -->|Preview or declined| F[Skipped steps]
+    E -->|Approved| G[Simulate sign-in block and revocation]
+    G --> H[Simulate mailbox conversion and check read-back]
+    H --> I{Verified shared mailbox and preservation checks passed?}
+    I -->|No| J[Hold cleanup for review]
+    I -->|Yes| K[Evaluate memberships and direct SKUs separately]
+    J --> L[Aggregate all step outcomes]
+    K --> L
+    L --> M[Return simulation report]
+    L -->|WriteAuditLog requested| N[Local JSON audit]
+    D --> O[Return report only]
+    F --> O
+    subgraph macOS triage
+        P[Default fixtures] --> Q[Parse diagnostic output and status]
+        R[Optional local collection] --> Q
+        Q --> S[Terminal report]
+    end
+```
+
+## Run individual scenarios
+
+
+Run these commands in PowerShell 7.4 or later from the repository root.
 
 ```powershell
 ./Invoke-ZeroTrustOffboarding.ps1 | ConvertTo-Json -Depth 5
@@ -16,7 +65,21 @@ From the repository root:
 
 The default fixture returns `Simulated`. The verification-failure fixture returns `Partial` and blocks both license-removal paths. The emergency account returns `Blocked` before any simulated operation. `-WhatIf` runs preflight, skips execution, and writes no file. `-Confirm` prompts once before simulation and any requested audit write. Inspect the report’s `Status` for the scenario outcome. A handled failure can return process exit code zero. Handled scenarios return a report even when blocked or partial.
 
-`-WriteAuditLog` opts into writing a uniquely named JSON report to the ignored `AuditLogs/` directory. Ignore rules cover expected report paths and common local credential filenames. They cannot cover arbitrary filenames, tracked files, or force-added content. Keep real ticket identifiers and endpoint reports out of the repository. Local endpoint reports may contain internal resolver addresses and process paths. Review and redact them before sharing.
+## Audit files
+
+| Run | Report | Audit file |
+| --- | --- | --- |
+| Approved, no audit switch | `Simulated` or `Partial` | None |
+| Approved with `-WriteAuditLog` | `Simulated` or `Partial` | One new JSON file per run |
+| Protected, unknown or mismatched target | `Blocked` | None, even with the switch |
+| Passed preflight, then preview or refusal | `WhatIf` or `Declined` | None, even with the switch |
+| Invalid arguments, unreadable JSON or invalid fixture structure | Terminating error | None |
+
+An approved run writes under `AuditLogs/offboarding-<GUID>.json` beside the script when requested. An I/O failure raises an error and may leave an incomplete file. Use synthetic ticket IDs. [Security and data handling](SECURITY.md)
+
+A `NoOp` step means the fixture establishes there is nothing to remove. It allows a `Simulated` outcome. A required step marked `Failed`, `Blocked`, `ReviewRequired` or `Skipped` yields `Partial` during an approved run. An absent collection differs from an explicitly empty collection.
+
+## macOS triage
 
 ```bash
 bash macos-vip-endpoint-triage.sh             # Synthetic output on macOS or Linux
@@ -25,6 +88,10 @@ bash macos-vip-endpoint-triage.sh --gateway-ping  # Also sends up to two pings t
 ```
 
 Triage reports uptime, root filesystem usage, FileVault, SIP, Gatekeeper, MDM enrollment, default IPv4 interface, resolver configuration, and the top five processes by CPU with their memory percentages. The gateway probe measures average ICMP round-trip time. Configured resolvers do not measure DNS response time, and enrollment status does not establish MDM health or policy compliance. Unexpected or unavailable signals are reported as `Unknown`. The root filesystem's figures describe the mounted filesystem and can reflect shared APFS capacity.
+
+### Interpreting security diagnostics
+
+The parser checks the whole message and exit status. The macOS `fdesetup(8)` manual documents exit 1 for FileVault off. Exact disabled messages with other ordinary nonzero exits retain the reported state and exit code. Treat qualified output as a diagnostic requiring confirmation. An empty response, mixed error text, unrecognized output or nonzero enabled response yields `Unknown`. The installed `spctl(8)` and `csrutil(8)` manuals do not establish a universal disabled-state exit code. Disabled-state behavior is covered by command substitutes. The tests never change device security settings.
 
 ## Offboarding safeguards
 
@@ -63,3 +130,11 @@ bash tests/macos-fixtures.sh
 ```
 
 GitHub Actions is configured to run both suites on macOS and Ubuntu. These tests establish fixture behavior. The scenario models decisions from supplied evidence. It does not persist account state or independently query a mailbox. Live Microsoft 365 and managed endpoint behavior remain unvalidated.
+
+### Local verification
+
+The local macOS run passed all 35 Pester 5.7.1 tests on each of PowerShell 7.4.6 and 7.6.0, plus 44 Bash assertions. PSScriptAnalyzer 1.24.0 and ShellCheck 0.11.0 reported zero diagnostics. These counts cover the synthetic test suites. Hosted CI remains unverified.
+
+## Release notes
+
+[Changelog](CHANGELOG.md) · [Security and data handling](SECURITY.md) · [Synthetic audit example](examples/conversion-failure.json)

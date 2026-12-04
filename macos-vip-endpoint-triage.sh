@@ -3,7 +3,7 @@
 set -u
 export LC_ALL=C
 
-mode=${1:---fixture}
+mode=${1---fixture}
 if [[ $# -gt 1 || ( "$mode" != --fixture && "$mode" != --local && "$mode" != --gateway-ping ) ]]; then
     printf 'Usage: %s [--fixture | --local | --gateway-ping]\n' "$0" >&2
     exit 2
@@ -20,7 +20,10 @@ collect() {
     if [[ "$mode" == --fixture ]]; then
         cat -- "$fixture_dir/$key" 2>/dev/null
     else
-        "$@" 2>/dev/null
+        case "$key" in
+            filevault|sip|gatekeeper) "$@" 2>&1 ;;
+            *) "$@" 2>/dev/null ;;
+        esac
     fi
 }
 
@@ -29,12 +32,26 @@ display() {
 }
 
 security_state() {
-    local output=$1 enabled=$2 disabled=$3
-    case "$output" in
-        "$enabled") printf 'Enabled' ;;
-        "$disabled") printf 'Disabled' ;;
-        *) printf 'Unknown' ;;
-    esac
+    local key=$1 enabled=$2 disabled=$3 output rc=0
+    shift 3
+    output=$(collect "$key" "$@") || rc=$?
+    # Only exact messages count. Keep a nonzero result visible to the operator.
+    if [[ "$output" == "$disabled" ]]; then
+        if (( rc == 0 )) || [[ "$key" == filevault && "$rc" == 1 ]]; then
+            printf 'Disabled'
+        elif (( rc < 126 )); then
+            printf 'Disabled (reported, exit %s)' "$rc"
+        else
+            printf 'Unknown'
+        fi
+    elif [[ "$output" == "$enabled" && "$rc" == 0 ]]; then
+        printf 'Enabled'
+    elif [[ "$key" == filevault && ( "$rc" == 0 || "$rc" == 2 ) ]] &&
+        [[ "$output" =~ ^(FileVault\ is\ (On|Off)\.$'\n')?(Encryption|Decryption)\ in\ progress(:\ [0-9]+(\.[0-9]+)?%)?\.?$ ]]; then
+        printf 'Transition in progress'
+    else
+        printf 'Unknown'
+    fi
 }
 
 display Mode "$mode"
@@ -59,16 +76,10 @@ display 'Root filesystem' "$(printf '%s\n' "$disk" | awk '
         printf "%s KiB available of %s KiB (%s used)", $4, $2, $5
     }')"
 
-fv=$(collect filevault fdesetup status) || fv=
-case "$fv" in
-    *'Encryption in progress'*|*'Decryption in progress'*) filevault='Transition in progress' ;;
-    *) filevault=$(security_state "$fv" 'FileVault is On.' 'FileVault is Off.') ;;
-esac
-display FileVault "$filevault"
-sip=$(collect sip csrutil status) || sip=
-display SIP "$(security_state "$sip" 'System Integrity Protection status: enabled.' 'System Integrity Protection status: disabled.')"
-gatekeeper=$(collect gatekeeper spctl --status) || gatekeeper=
-display Gatekeeper "$(security_state "$gatekeeper" 'assessments enabled' 'assessments disabled')"
+display FileVault "$(security_state filevault 'FileVault is On.' 'FileVault is Off.' fdesetup status)"
+display SIP "$(security_state sip 'System Integrity Protection status: enabled.' \
+    'System Integrity Protection status: disabled.' csrutil status)"
+display Gatekeeper "$(security_state gatekeeper 'assessments enabled' 'assessments disabled' spctl --status)"
 mdm=$(collect mdm profiles status -type enrollment) || mdm=
 display 'MDM enrollment' "$(printf '%s\n' "$mdm" | awk '
     /^MDM enrollment: Yes( \(User Approved\))?$/ { print "Enrolled"; exit }

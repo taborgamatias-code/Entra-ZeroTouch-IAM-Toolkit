@@ -1,3 +1,4 @@
+#Requires -Version 7.4
 <#
 .SYNOPSIS
     Simulates an Entra ID and Exchange Online offboarding workflow with synthetic data.
@@ -14,7 +15,7 @@ param(
 
     [guid]$ExpectedTenantId = '00000000-0000-4000-8000-000000000001',
 
-    [ValidateSet('HappyPath', 'Protected', 'UnknownProtection', 'Synced',
+    [ValidateSet('HappyPath', 'InheritedOnly', 'Protected', 'UnknownProtection', 'Synced',
         'ConversionFailure', 'VerificationFailure', 'UnknownMailbox', 'RetentionHold',
         'LargeMailbox', 'ArchiveMailbox', 'DynamicGroup', 'UnknownGroup', 'UnknownAssignment', 'RevocationFailure')]
     [string]$Scenario = 'HappyPath',
@@ -32,6 +33,11 @@ function Get-PreflightIssue($Fixture, $State, $TenantId) {
     if ($TenantId -ne [guid]$Fixture.tenantId) { return 'Fixture tenant mismatch.' }
     if ($Fixture.protectedUPNs -isnot [array] -or !$Fixture.protectedUPNs.Count) {
         return 'Missing fixture protection policy.'
+    }
+    foreach ($protected in $Fixture.protectedUPNs) {
+        if ($protected -isnot [string] -or $protected -notmatch '^[A-Za-z0-9._+-]+@example\.test\z') {
+            return 'Invalid fixture protection policy.'
+        }
     }
     if ($UserPrincipalName -in $Fixture.protectedUPNs) { return 'Target is on the protected account list.' }
     if ($UserPrincipalName -ne $Fixture.userPrincipalName) { return 'Target is absent from the fixture.' }
@@ -59,7 +65,8 @@ function Get-LicenseHoldReason($State, $Fixture, $MailboxVerified) {
     }
     if ($Fixture.groups -isnot [array] -or $Fixture.assignments -isnot [array] -or $State.unknownAssignment) { return 'License assignment source is unknown.' }
     foreach ($assignment in $Fixture.assignments) {
-        if (!$assignment.sku -or !$assignment.Contains('sourceGroup')) {
+        if ($assignment -isnot [System.Collections.IDictionary] -or $assignment.sku -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($assignment.sku) -or !$assignment.Contains('sourceGroup')) {
             return 'License assignment source is unknown.'
         }
         if ($null -ne $assignment.sourceGroup) {
@@ -73,6 +80,12 @@ function Get-LicenseHoldReason($State, $Fixture, $MailboxVerified) {
 
 $fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures/offboarding.json') -Raw |
     ConvertFrom-Json -AsHashtable
+if ($fixture -isnot [System.Collections.IDictionary] -or
+    $fixture.baseline -isnot [System.Collections.IDictionary] -or
+    $fixture.scenarios -isnot [System.Collections.IDictionary] -or
+    $fixture.userPrincipalName -isnot [string] -or !$fixture.tenantId) {
+    throw 'Invalid offboarding fixture structure.'
+}
 $state = $fixture.baseline
 $Scenario = $fixture.scenarios.Keys | Where-Object { $_ -eq $Scenario }
 if (!$Scenario -or $fixture.scenarios[$Scenario] -isnot [System.Collections.IDictionary]) {
@@ -80,6 +93,9 @@ if (!$Scenario -or $fixture.scenarios[$Scenario] -isnot [System.Collections.IDic
 }
 foreach ($entry in $fixture.scenarios[$Scenario].GetEnumerator()) {
     $state[$entry.Key] = $entry.Value
+}
+if ($state.Contains('assignments')) {
+    $fixture.assignments = $state.assignments
 }
 $steps = [System.Collections.Generic.List[object]]::new()
 $operations = @('BlockSignIn', 'RevokeSignInSessions', 'ConvertMailbox', 'VerifyMailbox',
@@ -119,10 +135,15 @@ if (!$approved) {
         $steps.Add((Get-StepRecord -Name 'VerifyMailbox' -Status 'Failed' -Detail "Fixture read-back returned $($state.observedType)."))
     }
     $holdReason = Get-LicenseHoldReason -State $state -Fixture $fixture -MailboxVerified $verified
+    if ($fixture.groups -isnot [array]) {
+        $steps.Add((Get-StepRecord -Name 'RemoveGroupMemberships' -Status 'Blocked' -Detail 'Missing membership evidence.'))
+    } elseif (!$fixture.groups.Count) {
+        $steps.Add((Get-StepRecord -Name 'RemoveGroupMemberships' -Status 'NoOp' -Detail 'No fixture memberships.'))
+    }
     foreach ($group in $fixture.groups) {
         $name = "RemoveGroupMemberships/$($group.id)"
         $kind = if ($state.dynamicGroup -and $group.id -eq 'm365-plan') { 'Dynamic' } else { $group.kind }
-        if ($kind -ne 'StaticCloud' -or $group.skuIds -isnot [array] -or
+        if ($group.id -isnot [string] -or !$group.id -or $kind -isnot [string] -or $kind -ne 'StaticCloud' -or $group.skuIds -isnot [array] -or
             ($state.unknownGroup -and $group.id -eq 'office')) {
             $steps.Add((Get-StepRecord -Name $name -Status 'ReviewRequired' -Detail 'Membership type or licensing metadata is unsupported or unknown.'))
         } elseif ($holdReason) {
@@ -138,7 +159,7 @@ if (!$approved) {
             ForEach-Object { $_.sku } | Sort-Object -Unique)
         $detail = if ($direct.Count) { "Fixture direct SKU removal: $($direct -join ', ')." }
             else { 'Fixture contains no direct SKUs.' }
-        $licenseStatus = if ($direct.Count) { 'Simulated' } else { 'Skipped' }
+        $licenseStatus = if ($direct.Count) { 'Simulated' } else { 'NoOp' }
         $steps.Add((Get-StepRecord -Name 'RemoveDirectLicenses' -Status $licenseStatus -Detail $detail))
     }
     $status = if ($steps.Status -contains 'Failed' -or $steps.Status -contains 'Blocked' -or

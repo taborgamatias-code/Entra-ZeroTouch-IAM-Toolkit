@@ -1,11 +1,20 @@
 Describe 'Offline offboarding' {
-    BeforeAll {
+    BeforeEach {
+        $caseDir = Join-Path $TestDrive ([guid]::NewGuid())
         $entry = Join-Path $PSScriptRoot '../Invoke-ZeroTrustOffboarding.ps1'
-        $copy = Join-Path $TestDrive 'Invoke-ZeroTrustOffboarding.ps1'
-        $fixtureDir = Join-Path $TestDrive 'fixtures'
+        $copy = Join-Path $caseDir 'Invoke-ZeroTrustOffboarding.ps1'
+        $fixtureDir = Join-Path $caseDir 'fixtures'
         New-Item -ItemType Directory -Path $fixtureDir -ErrorAction Stop | Out-Null
         Copy-Item -LiteralPath $entry -Destination $copy -ErrorAction Stop
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../fixtures/offboarding.json') -Destination $fixtureDir -ErrorAction Stop
+    }
+
+    It 'keeps the published sample consistent with the simulator' {
+        $sample = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../examples/conversion-failure.json') -Raw |
+            ConvertFrom-Json
+        $result = & $entry -Scenario ConversionFailure
+        $result.TimestampUtc = $sample.TimestampUtc
+        ($result | ConvertTo-Json -Depth 5) | Should -Be ($sample | ConvertTo-Json -Depth 5)
     }
 
     It 'verifies the simulated mailbox before either license-removal path' {
@@ -47,13 +56,25 @@ Describe 'Offline offboarding' {
         $result = & $copy -WhatIf -WriteAuditLog
         $result.Status | Should -Be 'WhatIf'
         @($result.Steps | Where-Object Status -eq 'Skipped').Count | Should -Be 6
-        Join-Path $TestDrive 'AuditLogs' | Should -Not -Exist
+        Join-Path $caseDir 'AuditLogs' | Should -Not -Exist
+    }
+
+    It 'writes no audit directory for a blocked scenario' {
+        (& $copy -Scenario Protected -WriteAuditLog).Status | Should -Be 'Blocked'
+        Join-Path $caseDir 'AuditLogs' | Should -Not -Exist
+    }
+
+    It 'rejects invalid command arguments before audit creation' {
+        { & $copy -Scenario Invalid -WriteAuditLog } | Should -Throw
+        { & $copy -ExpectedTenantId 'invalid' -WriteAuditLog } | Should -Throw
+        { & $copy -Unsupported -WriteAuditLog } | Should -Throw
+        Join-Path $caseDir 'AuditLogs' | Should -Not -Exist
     }
 
     It 'writes unique, parseable audit logs on explicit simulation runs' {
         & $copy -WriteAuditLog | Out-Null
         & $copy -WriteAuditLog | Out-Null
-        $logs = @(Get-ChildItem (Join-Path $TestDrive 'AuditLogs') -Filter '*.json')
+        $logs = @(Get-ChildItem (Join-Path $caseDir 'AuditLogs') -Filter '*.json')
         $logs.Count | Should -Be 2
         (Get-Content -LiteralPath $logs[0].FullName -Raw | ConvertFrom-Json).Status | Should -Be 'Simulated'
     }
@@ -103,6 +124,7 @@ Describe 'Offline offboarding' {
         $result = & $copy -UserPrincipalName EMERGENCY@example.test -Confirm:$false -WriteAuditLog
         $result.Status | Should -Be 'Blocked'
         $result.Steps.Status | Should -Not -Contain 'Simulated'
+        Join-Path $caseDir 'AuditLogs' | Should -Not -Exist
     }
 
     It 'holds every membership after a failed conversion' {
@@ -112,14 +134,62 @@ Describe 'Offline offboarding' {
             Should -Not -Contain 'Simulated'
     }
 
+    It 'persists the partial outcome when explicitly requested' {
+        $result = & $copy -Scenario ConversionFailure -TicketID DEMO-PARTIAL -WriteAuditLog
+        $reports = Get-ChildItem (Join-Path $caseDir 'AuditLogs') -Filter '*.json' |
+            ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json }
+        ($reports | Where-Object TicketID -eq 'DEMO-PARTIAL').Status | Should -Be 'Partial'
+        $result.Status | Should -Be 'Partial'
+    }
+
+    It 'distinguishes a direct license no-op from inherited cleanup' {
+        $result = & $entry -Scenario InheritedOnly
+        $result.Status | Should -Be 'Simulated'
+        ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'NoOp'
+        ($result.Steps | Where-Object Name -eq 'RemoveGroupMemberships/m365-plan').Status | Should -Be 'Simulated'
+    }
+
     Context 'Incomplete synthetic evidence' {
         BeforeEach {
             $file = Join-Path $fixtureDir 'offboarding.json'
             $data = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
             $data.baseline | Should -Not -BeNullOrEmpty
         }
-        AfterEach {
-            Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../fixtures/offboarding.json') -Destination $file -Force
+        It 'rejects malformed fixture input without writing an audit' {
+            foreach ($invalid in @('{', '[]', '{}', '{"baseline":[],"scenarios":{}}')) {
+                Set-Content -LiteralPath $file -Value $invalid
+                { & $copy -WriteAuditLog } | Should -Throw
+            }
+            Join-Path $caseDir 'AuditLogs' | Should -Not -Exist
+        }
+
+        It 'blocks missing or invalid account protection evidence' {
+            $data.protectedUPNs = @('')
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            (& $copy).Status | Should -Be 'Blocked'
+            $data.Remove('protectedUPNs')
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            (& $copy).Status | Should -Be 'Blocked'
+        }
+
+        It 'holds cleanup without <Field> evidence' -ForEach @('hold', 'archive', 'bytes' | ForEach-Object { @{ Field = $_ } }) {
+            $data.baseline.Remove($Field)
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            $result = & $copy
+            $result.Status | Should -Be 'Partial'
+            ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'Blocked'
+        }
+
+        It 'distinguishes missing assignments from an empty collection' {
+            $data.Remove('assignments')
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            (& $copy).Status | Should -Be 'Partial'
+            $data.assignments = @()
+            $data.groups = @()
+            $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
+            $result = & $copy
+            $result.Status | Should -Be 'Simulated'
+            @($result.Steps | Where-Object Status -eq 'NoOp').Count | Should -Be 2
         }
 
         It 'blocks a target with missing privilege evidence' {
@@ -140,8 +210,8 @@ Describe 'Offline offboarding' {
             $data.assignments = @($data.assignments | Where-Object { $null -ne $_.sourceGroup })
             $data | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file
             $result = & $copy
-            $result.Status | Should -Be 'Partial'
-            ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'Skipped'
+            $result.Status | Should -Be 'Simulated'
+            ($result.Steps | Where-Object Name -eq 'RemoveDirectLicenses').Status | Should -Be 'NoOp'
         }
     }
 }

@@ -22,6 +22,12 @@
   },
   "scenarios": {
     "HappyPath": {},
+    "InheritedOnly": {
+      "assignments": [
+        {"sku": "m365", "sourceGroup": "m365-plan"},
+        {"sku": "archive-addon", "sourceGroup": "m365-plan"}
+      ]
+    },
     "Protected": {"privilege": "Privileged"},
     "UnknownProtection": {"privilege": "Unknown"},
     "Synced": {"synced": true},

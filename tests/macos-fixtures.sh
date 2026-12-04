@@ -61,4 +61,56 @@ expect 'MDM enrollment: Unenrolled'
 expect 'FileVault: Disabled'
 expect 'SIP: Disabled'
 expect 'Gatekeeper: Unknown'
+# Exercise the real collection path with local substitutes for every OS command.
+mkdir "$scratch/bin"
+cat > "$scratch/bin/stub" <<'STUB'
+#!/bin/bash
+case "${0##*/}" in
+    uname) echo Darwin; exit 0 ;;
+    spctl) diagnostic='assessments disabled' ;;
+    csrutil) diagnostic='System Integrity Protection status: disabled.' ;;
+    fdesetup) diagnostic='FileVault is Off.' ;;
+    *) exit 1 ;;
+esac
+case "$TEST_STATE" in
+    disabled) echo "$diagnostic" ;;
+    enabled)
+        case "${0##*/}" in
+            spctl) echo 'assessments enabled' ;;
+            csrutil) echo 'System Integrity Protection status: enabled.' ;;
+            fdesetup) echo 'FileVault is On.' ;;
+        esac ;;
+    empty) : ;;
+    error) echo 'Permission denied' >&2 ;;
+    mixed) echo "$diagnostic"; echo 'Unexpected error' >&2 ;;
+    unexpected) echo 'Unrecognized status' ;;
+esac
+exit 1
+STUB
+chmod +x "$scratch/bin/stub"
+for tool in uname sw_vers sysctl date df fdesetup csrutil spctl profiles route scutil ping ps; do
+    ln -s stub "$scratch/bin/$tool"
+done
+for state in disabled enabled empty error mixed unexpected; do
+    report=$(PATH="$scratch/bin:$PATH" TEST_STATE="$state" bash "$scratch/macos-vip-endpoint-triage.sh" --local)
+    if [[ "$state" == disabled ]]; then
+        expect 'Gatekeeper: Disabled (reported, exit 1)'
+        expect 'SIP: Disabled (reported, exit 1)'
+        expect 'FileVault: Disabled'
+    else
+        expect 'Gatekeeper: Unknown'
+        expect 'SIP: Unknown'
+        expect 'FileVault: Unknown'
+    fi
+done
+for arg in --invalid ''; do
+    code=0
+    bash "$scratch/macos-vip-endpoint-triage.sh" "$arg" >/dev/null 2>&1 || code=$?
+    [[ $code == 2 ]]
+    checks=$((checks + 1))
+done
+code=0
+bash "$scratch/macos-vip-endpoint-triage.sh" --fixture extra >/dev/null 2>&1 || code=$?
+[[ $code == 2 ]]
+checks=$((checks + 1))
 printf 'Passed %s macOS fixture assertions.\n' "$checks"
